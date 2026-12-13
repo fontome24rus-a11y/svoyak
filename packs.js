@@ -49,15 +49,16 @@ const packs = [
   }),
 }))
 const count = (p) => p.rows.reduce((n, r) => n + r.qs.length, 0)
-async function importPack(src) {
+async function importPack(src, quiet = false) {
   try {
-    showToast('Загружаю пакет…')
+    if (!quiet) showToast('Загружаю пакет…')
     const file =
       typeof src === 'string'
         ? await fetch(
             'https://raw.githubusercontent.com/VladimirKhil/SI/master/src/SIGame/SIGame/Data/' +
               src +
               '.siq',
+            { signal: AbortSignal.timeout(16000) },
           )
         : src
     if (file.size > 300e6) throw Error()
@@ -126,7 +127,15 @@ async function importPack(src) {
       if (qs.length) rows.push({ name: name(theme), qs })
     }
     if (!rows.length) throw Error()
-    packs.push({ title: name(xml.documentElement), rows })
+    packs.push({
+      title:
+        typeof src === 'string'
+          ? packLabel(catalog.findIndex((p) => p[0] === src))
+          : name(xml.documentElement),
+      rows,
+      source: typeof src === 'string' ? src : null,
+    })
+    if (quiet) return packs.length - 1
     setup(packs.length - 1)
     showToast(
       'Загружено вопросов — ' +
@@ -134,7 +143,8 @@ async function importPack(src) {
         ' · пропущено — ' +
         skipped,
     )
-  } catch {
+  } catch (error) {
+    if (quiet) throw error
     showToast('Не удалось открыть пакет. Проверьте файл .siq или подключение.')
   }
 }

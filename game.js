@@ -1,112 +1,106 @@
-let g,
-  peer,
-  conn,
-  guest = false,
-  room = '',
+let g = null,
   timer
+const keys = ['A', 'L', 'S', 'K', 'D', 'J', 'F', 'H', 'Q', 'P', 'W', 'O']
 function setup(id) {
   modal(
     'Создать игру',
     `<form onsubmit="event.preventDefault();start()">
- <label>Пакет вопросов<select id="pack">${packs.map((p, i) => '<option value="' + i + '" ' + (i === id ? 'selected' : '') + '>' + esc(p.title) + ' · ' + count(p) + '</option>').join('')}</select></label>
- <label>Режим<select id="mode" onchange="$('#second').hidden=this.value!=='two'"><option value="two">Вдвоём за одним экраном</option><option value="net">Вдвоём по коду</option><option value="solo">Один игрок</option></select></label>
- <label>Игрок 1 · A<input maxlength="18" id="first" value="${esc(prefs.name === 'Игрок' ? 'Игрок 1' : prefs.name)}"></label><label id="second">Игрок 2 · L<input maxlength="18" id="other" value="Игрок 2"></label>
- <h3>Автоведущий</h3>${settings()}<button class="primary">Начать игру</button></form>`,
+ <label>Режим<select id="mode" onchange="modeChange()"><option value="net">Лобби по сети · 2–12 игроков</option><option value="two">На одном экране · 2–12 игроков</option><option value="solo">Один игрок</option></select></label>
+ <label>Пакет вопросов<select id="pack"><optgroup label="Мои пакеты">${packs.map((p, i) => '<option value="' + i + '" ' + (i === id ? 'selected' : '') + '>' + esc(p.title) + ' · ' + count(p) + '</option>').join('')}</optgroup><optgroup label="Из архива · загрузка по сети"><option value="random">Случайные темы · 30 вопросов</option>${catalog.map(([key, title], i) => '<option value="ext' + i + '">' + packLabel(i) + ' · ' + catalog[i][2] + '</option>').join('')}</optgroup></select></label>
+ <label>Ваше имя<input maxlength="18" id="first" value="${esc(prefs.name === 'Игрок' ? 'Игрок 1' : prefs.name)}"></label>
+ <div id="shared"><label>Игроков за экраном<select onchange="localNames()" id="amount">${keys
+   .slice(1)
+   .map((_, i) => '<option>' + (i + 2) + '</option>')
+   .join('')}</select></label><div id="localNames"></div></div>
+ <div id="servers"><label>Сервер лобби<select id="route"><option value="-1">Автоматически</option><option value="0">Основной · EMQX</option><option value="1">Запасной · HiveMQ</option></select></label><small>Публичные тестовые серверы. Передавайте ссылку только друзьям. Используйте игровые псевдонимы.</small></div>
+ <h3>Автоведущий</h3>${settings()}<button id="create" class="primary">Создать лобби</button></form>`,
   )
+  if (packs[id].rows.some((r) => r.qs.some((q) => q.media?.length)))
+    $('#mode').value = 'two'
+  localNames()
+  modeChange()
+}
+function localNames() {
+  const old = [...document.querySelectorAll('#localNames input')].map(
+    (e) => e.value,
+  )
+  $('#localNames').innerHTML = keys
+    .slice(1, +$('#amount').value)
+    .map(
+      (key, i) =>
+        '<label>Игрок ' +
+        (i + 2) +
+        ' · ' +
+        key +
+        '<input maxlength="18" value="' +
+        esc(old[i] ?? 'Игрок ' + (i + 2)) +
+        '"></label>',
+    )
+    .join('')
+}
+function modeChange() {
+  const m = $('#mode').value
+  $('#shared').hidden = m !== 'two'
+  $('#servers').hidden = m !== 'net'
+  $('#create').textContent = m === 'net' ? 'Создать лобби' : 'Начать игру'
 }
 function quick() {
-  begin(Math.floor(Math.random() * 6), [
-    prefs.name === 'Игрок' ? 'Игрок 1' : prefs.name,
-    'Игрок 2',
-  ])
+  const rows = packs.slice(0, 6).flatMap((p) => p.rows)
+  const mixed = shuffle(rows).slice(0, 6)
+  const id = useMix(mixed)
+  begin(id, [prefs.name === 'Игрок' ? 'Игрок 1' : prefs.name, 'Игрок 2'])
 }
-function start() {
-  let id = +$('#pack').value,
+async function start() {
+  const select = $('#pack'),
+    v = select.value,
     mode = $('#mode').value,
-    n = $('#first').value.trim() || 'Игрок 1'
-  if (mode === 'net') {
-    if (packs[id].rows.some((r) => r.qs.some((q) => q.media?.length)))
-      return showToast('Пакеты с медиа доступны только за одним экраном.')
-    connect('', id, n)
-  } else
-    begin(
-      id,
-      mode === 'solo' ? [n] : [n, $('#other').value.trim() || 'Игрок 2'],
-    )
-}
-function join() {
-  modal(
-    'Войти по коду',
-    `<form onsubmit="event.preventDefault();connect($('#code').value.trim(),0,$('#nickname').value.trim()||'Игрок 2')"><label>Код комнаты<input id="code" required pattern="[0-9]{6}" maxlength="6" placeholder="6 цифр" inputmode="numeric"></label><label>Ваше имя<input id="nickname" maxlength="18" value="${esc(prefs.name === 'Игрок' ? 'Игрок 2' : prefs.name)}"></label><button class="primary">Подключиться</button></form>`,
-  )
-}
-function disconnect() {
-  let p = peer
-  peer = conn = null
-  guest = false
-  room = ''
-  p?.destroy()
-}
-function connect(code, id, n) {
-  disconnect()
-  guest = !!code
-  room =
-    code ||
-    String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000))
-  modal('Игра по коду', '<p id="online">Устанавливаю соединение…</p>')
-  const p = (peer = guest ? new Peer() : new Peer('svoyak-ru-' + room))
-  function fail() {
-    if (peer !== p) return
-    exitGame()
-    showToast(
-      'Связь прервана. Проверьте код и сеть или сыграйте на одном экране.',
-    )
-  }
-  let timeout = setTimeout(() => {
-    if (!g && (guest || !p.open)) fail()
-  }, 18000)
-  dlg.onclose = () => {
-    if (!g && peer === p) disconnect()
-  }
-  function bind(c) {
-    if (conn) {
-      c.close()
-      return
+    first = $('#first').value.trim() || 'Игрок 1'
+  const submit = $('#create')
+  submit.disabled = true
+  try {
+    let id = +v
+    if (isNaN(id)) {
+      submit.textContent = 'Загружаем вопросы…'
+      id = await loadChoice(v)
     }
-    conn = c
-    c.on('close', fail)
-    c.on('error', fail)
-    c.on('open', () => {
-      if (guest) c.send({ name: n })
-    })
-    c.on('data', (d) => {
-      if (peer !== p || !d || conn !== c) return
-      if (guest) {
-        if (!d.state) return
-        clearTimeout(timeout)
-        g = d.state
-        g.until = Date.now() + d.left
-        draw()
-      } else if (!g && typeof d.name === 'string') {
-        begin(id, [n, d.name.slice(0, 18)])
-      } else if (
-        g &&
-        d.rev === g.rev &&
-        ['pick', 'buzz', 'answer', 'next'].includes(d.type)
+    if (!dlg.open || select !== $('#pack')) return
+    if (mode === 'net') {
+      if (packs[id].rows.some((r) => r.qs.some((q) => q.media?.length)))
+        return showToast('Пакеты с медиа доступны только за одним экраном.')
+      connect('', id, first, +$('#route').value)
+    } else
+      begin(
+        id,
+        mode === 'solo'
+          ? [first]
+          : [
+              first,
+              ...Array.from(
+                document.querySelectorAll('#localNames input'),
+                (e, i) => e.value.trim() || 'Игрок ' + (i + 2),
+              ),
+            ],
       )
-        act(d.type, d.val, 1)
-    })
+  } catch {
+    showToast(
+      'Не удалось загрузить пакет. Выберите встроенный или повторите попытку.',
+    )
+  } finally {
+    if ($('#create') === submit) {
+      submit.disabled = false
+      modeChange()
+    }
   }
-  p.on('error', fail)
-  p.on('open', () => {
-    if (p !== peer) return
-    if (guest) bind(p.connect('svoyak-ru-' + code, { reliable: true }))
-    else
-      $('#online').innerHTML =
-        'Передайте код второму игроку<h1>' + room + '</h1>Ждём подключения…'
-  })
-  if (!guest) p.on('connection', bind)
 }
+function advanceTurn() {
+  do {
+    g.turn = (g.turn + 1) % g.names.length
+  } while (g.offline.includes(g.turn))
+}
+function eligible() {
+  return g.names.some((_, i) => !g.offline.includes(i) && !g.miss.includes(i))
+}
+
 function begin(id, names) {
   let p = packs[id]
   g = {
@@ -118,6 +112,7 @@ function begin(id, names) {
     turn: 0,
     phase: 'board',
     used: [],
+    offline: [],
     rev: 0,
     until: 0,
   }
@@ -125,7 +120,7 @@ function begin(id, names) {
 }
 function sync() {
   g.rev++
-  if (conn?.open) conn.send({ state: g, left: g.until - Date.now() })
+  broadcast()
   draw()
 }
 function current() {
@@ -150,13 +145,16 @@ function act(type, val, player) {
   )
     return act('timeout', null, g.active)
   if (guest) {
-    conn?.send({ type, val, rev: g.rev })
+    if (!net.ready) return showToast('Восстанавливаем соединение…')
+    send({ type, val, rev: g.rev })
     return
   }
-  let who = player ?? (conn ? 0 : g.turn)
+  let who = player ?? (net ? 0 : g.turn)
   if (type === 'pick' && g.phase === 'board' && who === g.turn) {
     if (!/^\d+:\d+$/.test(val) || g.used.includes(val)) return
+    if (typeof val !== 'string') return
     let [r, c] = val.split(':').map(Number)
+    if (val !== r + ':' + c) return
     if (!g.rows[r]?.values[c]) return
     Object.assign(g, { r, c, phase: 'buzz', miss: [], note: '', winner: null })
     let { q, v, media } = current()
@@ -196,7 +194,7 @@ function act(type, val, player) {
       reveal()
     } else {
       g.miss.push(who)
-      if (g.miss.length === g.names.length) reveal()
+      if (!eligible()) reveal()
       else {
         g.phase = 'buzz'
         limit()
@@ -217,7 +215,7 @@ function reveal() {
   g.phase = 'result'
   g.solution = current().a.join(' / ')
   g.until = 0
-  if (g.winner === null) g.turn = (g.turn + 1) % g.names.length
+  if (g.winner === null) advanceTurn()
 }
 function say(t) {
   window.speechSynthesis?.cancel()
@@ -227,11 +225,11 @@ function say(t) {
   speechSynthesis.speak(msg)
 }
 function draw() {
+  const previousInput = document.querySelector('#response')?.value
   if (!document.body.classList.contains('playing')) dlg.close()
   document.body.className = 'playing'
   clearInterval(timer)
-  const mine = guest ? 1 : 0,
-    local = !conn,
+  const local = !net,
     me = (i) => local || i === mine
   const { phase, names, scores, turn } = g
   let content = '',
@@ -245,7 +243,11 @@ function draw() {
           ((phase === 'answer' ? g.active : turn) === i ? 'turn' : '') +
           '">' +
           esc(n) +
-          (conn && i === mine ? ' (вы)' : '') +
+          (net && i === mine
+            ? ' (вы)'
+            : g.offline.includes(i)
+              ? ' · вышел'
+              : '') +
           ' <b>' +
           Number(scores[i]) +
           '</b></div>',
@@ -275,12 +277,16 @@ function draw() {
         .join('') +
       '</div>'
   } else if (phase === 'end') {
+    let best = Math.max(...scores.filter((_, i) => !g.offline.includes(i)))
+    let winners = names.filter(
+      (_, i) => scores[i] === best && !g.offline.includes(i),
+    )
     let title =
-      scores.length === 1
+      names.length === 1
         ? 'Игра завершена'
-        : scores[0] === scores[1]
-          ? 'Ничья!'
-          : 'Победитель — ' + names[scores[0] > scores[1] ? 0 : 1]
+        : winners.length > 1
+          ? 'Ничья · ' + winners.join(', ')
+          : 'Победитель — ' + winners[0]
     content =
       '<h1>' + esc(title) + '</h1>' + btn('exitGame()', 'На главную', 'primary')
     if (dlg.open) dlg.close()
@@ -311,7 +317,7 @@ function draw() {
             : '<' + tag + ' controls src="' + url + '"></' + tag + '>'
     if (g.note) content += '<p>' + esc(g.note) + '</p>'
     if (phase === 'buzz') {
-      speak = g.miss.length ? 'Отвечает соперник' : g.q
+      speak = g.miss.length ? 'Кто ещё знает ответ?' : g.q
       content +=
         '<p>Кто знает ответ?</p><div class="tools">' +
         names
@@ -319,7 +325,7 @@ function draw() {
             me(i) && !g.miss.includes(i)
               ? btn(
                   "act('buzz',null," + i + ')',
-                  esc(n) + ' · ' + (local ? ['A', 'L'][i] : 'Пробел'),
+                  esc(n) + ' · ' + (local ? keys[i] : 'Пробел'),
                   'primary',
                 )
               : '',
@@ -336,7 +342,9 @@ function draw() {
         '<h3>Правильный ответ</h3><h2>' +
         esc(g.solution) +
         '</h2>' +
-        btn("act('next')", 'Дальше →', 'primary')
+        (guest
+          ? '<p>Ждём организатора…</p>'
+          : btn("act('next')", 'Дальше →', 'primary'))
     }
   }
   main.innerHTML =
@@ -347,10 +355,13 @@ function draw() {
     '</b>' +
     btn('voice()', icon(prefs.voice ? 'Volume2' : 'VolumeX'), '', 'Озвучка') +
     '</div>' +
+    '<div id="connection"></div>' +
     scoresHtml +
     content +
     '</div>'
+  connectionStatus()
   window.scrollTo(0, 0)
+  if (previousInput && $('#response')) $('#response').value = previousInput
   $('#response')?.focus()
   say(speak)
   if ($('#clock')) {
@@ -374,7 +385,9 @@ function voice() {
 function leave() {
   modal(
     'Выйти из игры?',
-    '<p>Текущая партия завершится.</p>' +
+    (guest
+      ? '<p>Остальные игроки продолжат партию.</p>'
+      : '<p>Текущая партия завершится для всех.</p>') +
       btn('exitGame()', 'Выйти', 'primary') +
       btn('dlg.close()', 'Остаться'),
   )
@@ -391,11 +404,11 @@ function exitGame() {
 }
 document.addEventListener('keydown', (e) => {
   if (!g || dlg.open || e.repeat || g.phase !== 'buzz') return
-  if (conn && e.code === 'Space') {
+  if (net && e.code === 'Space') {
     e.preventDefault()
     act('buzz')
-  } else if (!conn && ['KeyA', 'KeyL'].includes(e.code)) {
+  } else if (!net && keys.includes(e.code.replace('Key', ''))) {
     e.preventDefault()
-    act('buzz', null, e.code === 'KeyA' ? 0 : 1)
+    act('buzz', null, keys.indexOf(e.code.slice(3)))
   }
 })
